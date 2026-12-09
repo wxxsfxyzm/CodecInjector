@@ -1,0 +1,121 @@
+// 作者：LostMyMind
+// L2HC codec-object 状态：设置栈在协商和上报码流时读取的配置块。
+// 对象本身由核心层构造并注册。布局沿用 SSC/AAC-ELD；只有 codec 信息
+// （华为单热 rate 掩码、大端码率）是 L2HC 特有的。
+//
+
+#include "l2hc_codec_state.h"
+
+#include <string.h>
+
+#include "codec_object.h"
+#include "l2hc_codec_info.h"
+#include "port_api.h"
+
+namespace l2hc {
+using namespace port::codec_object;
+
+namespace {
+
+// 框架没有显式请求速率时使用的默认采样率偏好
+// （作用与原作者的 SSC uhq_preferred 相同）。Java 从持久化设置恢复它；
+// 框架每次连接的 kUser 请求始终优先。
+bool prefer_96k = false;
+
+// 最近一次协商读到的框架显式速率请求（kUser+8 原值）。
+// Java 层据此判断采样率变化是否来自用户在开发者选项下拉的显式选择：
+// 只有显式 48k/96k（2/8）才写回持久化偏好；掩码(0x0A)/无请求(0)一律跳过，
+// 避免把协商瞬态或非用户发起的 48k 误写回偏好（12-09 回退 48k 的根因）。
+uint32_t last_rate_request = 0;
+
+void set_audio(void* object, size_t offset, uint32_t rates) {
+    port::codec_object::set_audio(object, offset, kIndex, rates, kBits24, kStereo);
+}
+
+void set_info(uint8_t* target, const uint8_t* source, size_t size) {
+    port::codec_object::set_info(target, source, size);
+}
+
+}  // namespace
+
+// 有 external linkage，供 jni_l2hc.cpp 调用（故不能放在上面的匿名 namespace 里）。
+uint32_t last_rate_request_value() {
+    return __atomic_load_n(&last_rate_request, __ATOMIC_RELAXED);
+}
+
+bool init_codec(void* object) {
+    uint8_t capability[kInfoSize];
+    make_capability(capability);
+    set_audio(object, kLocal, kRate48k | kRate96k);
+    set_info(field(object, kOta), capability, kInfoSize);
+    return true;
+}
+
+bool set_peer_capability(void* object, const uint8_t* peer) {
+    if (!supports_profile(peer)) return false;
+    set_audio(object, kLocal, kRate48k | kRate96k);
+    set_audio(object, kSelectable, kRate48k | kRate96k);
+    set_info(field(object, kPeerCapability), peer, kInfoSize);
+    return true;
+}
+
+uint8_t select_codec(void* object, const uint8_t* peer, bool is_capability,
+                     uint8_t* selected) {
+    uint8_t config[kInfoSize];
+
+    // 采样率选择仿照原作者的 SSC UHQ hook
+    // （ssc_codec_state.cpp::select_ssc_codec）：当开发者选项采样率下拉变化时，
+    // 框架把用户请求的速率写进 kUser+8。显式 96 kHz 请求选 96 kHz；显式 48 kHz
+    // 请求选 48 kHz；没有请求时回退到持久化偏好。把判据放在协商路径里，
+    // 系统下拉与 L2HC 码流就会一起重协商，无需手动重连。
+    //
+    // and the L2HC stream renegotiate together, with no manual reconnect.
+    const bool prefer96 = prefer_96k_for(object);
+    // a=栈写入 kUser+8 的请求（0=无、2=48k、8=96k、10=48|96 掩码），b=最终选择。
+    port::info("l2hc_rate_select", static_cast<int>(get_u32(object, kUser + 8)), prefer96);
+    if (!make_config(peer, config, prefer96)) return is_capability ? kUnsupported : kBadCodec;
+
+    Info chosen;
+    if (!parse(config, &chosen)) return kUnsupported;
+    // 音频字段的 rates 用栈的编码；CIE 里带的是华为单热掩码。
+    // 把选中的 CIE rate 翻译成字段值。
+    uint32_t rates = 0;
+    if (chosen.rate_mask & kRate48kMask) rates |= kRate48k;
+    if (chosen.rate_mask & (kRate96kMask | kRate96kLegacyMask)) rates |= kRate96k;
+    if (!rates) rates = kRate48k;
+
+    // 交给栈的 A2DP vendor codec 信息需要 AVDTP service-capability  framing：
+    // [0]=LOSC（后面 CIE 的字节数），[1]=媒体类型，然后是 make_config() 的 12 字节 CIE。
+    // 没有这 2 字节前缀，A2DP_VendorCodecGetCodecId 会读到 [codec_info+7]
+    // （这里是 0x02、0x04），而不是 0x4c37 codec id，于是栈认不出 L2HC，
+    // 在 SET_CONFIGURATION 里发出空的 MEDIA_CODEC。
+    // init_capability() 已经为本地 SEP 写了完全相同的前缀。
+    uint8_t framed[kInfoSize + 2] = {0};
+    framed[0] = 0x0c;   // LOSC：后面跟 12 字节 CIE
+    framed[1] = 0x00;   // 媒体类型：音频
+    memcpy(framed + 2, config, kInfoSize);
+    set_info(selected, framed, sizeof(framed));
+    set_info(field(object, kOta), framed, sizeof(framed));
+    set_info(field(object, kPeerConfig), peer, kInfoSize);
+    set_audio(object, kCurrent, rates);
+    return kSuccess;
+}
+
+void set_rate_preference(bool enabled) {
+    __atomic_store_n(&prefer_96k, enabled, __ATOMIC_RELAXED);
+}
+
+bool prefer_96k_for(const void* object) {
+    bool want = __atomic_load_n(&prefer_96k, __ATOMIC_RELAXED);
+    uint32_t requested = 0;
+    if (object) {
+        requested = get_u32(object, kUser + 8);
+        // 记录本次协商栈实际写入的显式请求，供 Java 判定是否为用户下拉选择。
+        __atomic_store_n(&last_rate_request, requested, __ATOMIC_RELAXED);
+        if (requested == kRate96k) want = true;
+        else if (requested == kRate48k) want = false;
+    }
+    return want;
+}
+
+}  // namespace l2hc

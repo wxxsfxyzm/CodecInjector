@@ -1,5 +1,7 @@
 # CodecInjector
 
+[中文](README_CN.md) | [English](README.md)
+
 An LSPosed module for Xiaomi phones running HyperOS 4 that injects vendor Bluetooth codecs into the
 system Bluetooth stack as software encoders, with spatial audio rendered by the phone's own Dolby
 Spatializer and head tracking driven by the earbuds:
@@ -8,8 +10,9 @@ Spatializer and head tracking driven by the earbuds:
 |---|---|---|---|
 | Samsung Galaxy Buds | SSC 48 kHz, SSC UHQ 96 kHz | Dolby Spatializer | turn and nod, from the Galaxy Buds manager's session |
 | Apple AirPods | AAC-ELD 48 kHz | Dolby Spatializer | turn and nod, over HyperOS' own AirPods channel |
+| Huawei FreeClip 2 | L2HC 2.0 48/96 kHz, up to 960 kbps (L2HC tiers above the earbud's declared 320) | Dolby Spatializer | — |
 
-Tested with Galaxy Buds4 Pro and AirPods Pro 3.
+Tested with Galaxy Buds4 Pro, AirPods Pro 3 and Huawei FreeClip 2.
 
 ## Features
 
@@ -36,6 +39,40 @@ Tested with Galaxy Buds4 Pro and AirPods Pro 3.
   (off, fixed, head tracking; per device), and the AAC switch is removed (switching it with AAC-ELD
   active leaves the stream silent).
 
+### Huawei L2HC 2.0 (FreeClip 2)
+
+- **L2HC 2.0 at 48 kHz and 96 kHz.** Registered as vendor codec index 16 with codec ID
+  `0x0000004c37027dff` (vendor `0x027d`, codec `0x4c37`), 24-bit, negotiated the way Huawei's
+  stack does it. The sample rate follows the system "Bluetooth audio sample rate" developer option
+  and is remembered across connections; switching it renegotiates and restarts the session
+  automatically, with no need to reconnect.
+- **Native stack encoding path.** Reuses the stack's own Huawei `libl2hcV2.so` encoder (shipped with
+  the APK) and sends packets through the stack's normal enqueue path — no offload and no separate
+  direct channel. PCM still passes through the Dolby Spatializer before encoding.
+- **Bitrate steps.** A new "L2HC playback quality" setting in developer options, with the same
+  wording as LDAC's:
+
+| Setting | Bitrate | Relative to the earbud's declared capability |
+|---|---|---|
+| Adaptive bitrate | 960 → 640 → 320 → 192 kbps | starts at the top step, steps down on ACL congestion and recovers after a long clean run |
+| Prefer audio quality (960) | 960 kbps | standard L2HC tier, above the earbud's declared 320 kbps |
+| Prefer audio quality (640) | 640 kbps | standard L2HC tier, above the earbud's declared 320 kbps |
+| Balanced | 320 kbps | highest step within the declared capability |
+| Prefer connection | 192 kbps | within the declared capability |
+
+- **Capability ceiling and tiers above the earbud's declaration.** L2HC 2.0 defines an eight-step
+  bitrate ladder (960/640/528/320/256/192/144/96 kbps), so 640 and 960 are standard L2HC rates —
+  not an overclock of the codec. The FreeClip 2's CIE declares only 320/192/144 kbps (mask `0x0160`)
+  and 24-bit depth; it never declares 640 or 960, so selecting those tiers makes **the earbud** run
+  above its declared capability. That proved stable in testing, but is not guaranteed on other
+  earbuds. The early ABORT after roughly 32 frames was caused by the CIE advertising a sample-rate/
+  bitrate combination (`0x0F70`) the earbud had never declared, not by the bitrate itself; 96 kHz and
+  960 kbps are both verified stable now. According to third-party reviews, the FreeClip 2 can also
+  reach 1500 kbps on HarmonyOS NEXT, but that tier needs earbud-side capability negotiation, a vendor
+  property, UHD configuration and controller-specific firmware support that this phone does not
+  provide — it is not reachable from the host alone. For a conservative setup, choose 320 kbps or the
+  adaptive step.
+
 ### Spatial audio and head tracking
 
 - **Rendering.** Before encoding, the PCM goes through the phone's Dolby Spatializer, used through
@@ -51,7 +88,8 @@ Tested with Galaxy Buds4 Pro and AirPods Pro 3.
 
 ### Android Settings
 
-- Developer options list SSC and AAC-ELD as Bluetooth codecs, with an SSC playback quality setting.
+- Developer options list SSC, AAC-ELD and L2HC as Bluetooth codecs, with playback quality settings
+  for both SSC and L2HC.
 - The device details page labels the codec in use.
 
 ## Supported devices
@@ -69,7 +107,9 @@ updates do not need new offsets.
 
 ## Requirements
 
-- Nothing beyond this repository: the SSC and AAC-ELD encoders are both built from source.
+- Nothing beyond this repository: the SSC and AAC-ELD encoders are both built from source. The L2HC
+  encoder is Huawei's `libl2hcV2.so`, provided in this repository under
+  `app/src/main/jniLibs/arm64-v8a/`.
 - Android SDK platform 37, NDK `30.0.16138531`, CMake 4.1.2.
 
 ## Build and install
@@ -125,7 +165,10 @@ codec-ssc/                SSC with Galaxy Buds: codec plugin, encoder pipeline, 
                           Settings quality bridges, Buds pose tap
 codec-aeld/               AAC-ELD for AirPods: codec plugin, FDK encoder, AU/RTP packetizer, AACP
                           motion session, AirPods settings page
+codec-l2hc/               L2HC 2.0 for Huawei earbuds: codec plugin, Huawei vendor encoder binding,
+                          48/96 kHz negotiation, bitrate ladder and adaptation, Settings quality bridge
 app/                      LSPosed entry and the native library linking the core and the codecs
+                          (including the bundled libl2hcV2.so)
 scripts/host-tests.sh     native host tests of all modules (src/test/cpp)
 hidden-api/               compile-only stubs of hidden framework APIs (not packaged)
 tools/                    probes (Dolby HAL client, FDK AAC-ELD encoder, SSC reference/trace,
@@ -172,5 +215,6 @@ the covered work.
 ## Disclaimer
 
 This is an independent project for interoperability. It is not affiliated with, endorsed by or
-supported by Samsung, Apple, Xiaomi, Dolby or Google. Samsung, Galaxy Buds, Apple, AirPods, Xiaomi,
-HyperOS, Dolby and Android are trademarks of their respective owners. Use it at your own risk.
+supported by Samsung, Apple, Huawei, Xiaomi, Dolby or Google. Samsung, Galaxy Buds, Apple, AirPods,
+Huawei, FreeClip, L2HC, Xiaomi, HyperOS, Dolby and Android are trademarks of their respective owners.
+Use it at your own risk.

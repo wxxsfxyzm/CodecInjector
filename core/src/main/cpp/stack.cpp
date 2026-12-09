@@ -27,6 +27,9 @@ using BaseConstruct = void (*)(void*, int32_t, uint64_t, const void*, int32_t);
 using BaseDestroy = void (*)(void*);
 using SizedDelete = void (*)(void*, size_t);
 using IsSupported = bool (*)(void*, int32_t);
+using CodecInfo = bool (*)(int32_t, void*, uint8_t*, void*);
+// A2dpCodecConfigExt::setCodecConfig(const uint8_t* peer, bool is_cap, uint8_t* result)
+using SetCodecConfig = bool (*)(void*, const uint8_t*, bool, uint8_t*);
 constexpr char kImage[] = "/apex/com.android.bt/lib64/libbluetooth_jni.so";
 Hook hook;
 Unhook unhook;
@@ -37,6 +40,13 @@ void* vendor_index_backup;
 void* vendor_valid_backup;
 void* vendor_init_backup;
 void* vendor_encoder_backup;
+void* generic_encoder_backup;
+void* codec_info_hidl_backup;
+void* codec_info_aidl_backup;
+void* set_codec_config_backup;
+void* start_req_backup;
+void* scb_by_hdl_backup;
+void* write_req_backup;
 void* header_backup;
 void* timestamp_backup;
 BaseConstruct base_construct;
@@ -46,6 +56,12 @@ IsSupported is_supported;
 unsigned int supports_logs;
 unsigned int factory_answer_logs;
 unsigned int vendor_logs;
+unsigned int start_fix_logs;
+unsigned int write_req_logs;
+unsigned long write_req_calls;   // total AVDT_WriteReqOpt invocations
+unsigned long write_req_ok;      // invocations returning 0
+unsigned long write_req_bad;     // invocations returning non-zero
+bool l2hc_encoder_active;
 DolbyHalStage stage;
 
 bool logs_left(unsigned int* counter) {
@@ -103,9 +119,22 @@ void observe_end_session() {
 }
 bool observe_setup_codec(const void* config) {
     bool result = reinterpret_cast<SetupCodec>(setup_codec_backup)(config);
+    const bool new_registered_codec = encoder_rate_pending;
     configured_rate = encoder_rate_pending ? encoder_rate : 0;
     encoder_rate_pending = false;
-    if (session_started && session_rate && configured_rate && session_rate != configured_rate) {
+    // 当一个已注册（软件）codec 变成当前配置时，重建 HAL 会话。有两种情况：
+    //   (1) PCM 速率变了（旧场景：96k <-> 48k 进入固定速率编码器）；
+    //   (2) codec 身份在相同速率下变了 —— 例如 AAC 48k/16 -> L2HC
+    //       48k/24。栈的 btif 重配路径会打印「Ignore calling
+    //       startSession(), just update codec to audio HAL」，于是 HAL 保留
+    //       旧的 offload 流，其解析器拒绝新的 vendor 配置。
+    //       一个全新的软件会话才能让 SSC 在新连接上干净启动；
+    //       这里强制同样的 end/start 就补上了这个缺口。
+    //
+    // 用 `new_registered_codec` 把关（只有我们的 codec 才会让 encoder init
+    // 先于 setup_codec），这样绝不会碰 AAC/LDAC 的会话。
+    if (session_started && configured_rate &&
+        (new_registered_codec || session_rate != configured_rate)) {
         info("session_restart", static_cast<int>(session_rate), static_cast<int>(configured_rate));
         observe_end_session();
         observe_start_session();
@@ -151,6 +180,65 @@ bool route_init_capability(int32_t index, void* capability) {
 const EncoderInterface* route_encoder(const uint8_t* codec) {
     const EncoderInterface* result = dispatch.encoder(codec);
     if (codec_for_info(codec) && logs_left(&vendor_logs)) info("vendor_encoder_interface", result != nullptr, 0);
+    return result;
+}
+// btif_a2dp_source_setup_codec() 向通用 dispatcher 要软件编码器。
+// 上面的 vendor-dispatch hook 只服务栈侧的 provider；
+// 没有这条路由，我们的 codec 就没有软件会话，音频 HAL 会拒绝 A2DP 输出设备。
+// 对其它所有 codec 调用原 dispatcher。
+const EncoderInterface* route_generic_encoder(const uint8_t* codec) {
+    const CodecPlugin* plugin = codec_for_info(codec);
+    __atomic_store_n(&l2hc_encoder_active, plugin != nullptr, __ATOMIC_RELAXED);
+    if (plugin) {
+        const EncoderInterface* result = plugin->encoder();
+        if (logs_left(&vendor_logs)) info("generic_encoder", result != nullptr, plugin->index);
+        return result;
+    }
+    using GenericEncoder = const EncoderInterface* (*)(const uint8_t*);
+    return reinterpret_cast<GenericEncoder>(generic_encoder_backup)(codec);
+}
+// 一个新注册的 codec 在 bta_av 控制块里没有缓存 SCB 句柄，
+// 于是 bta_av_do_start() 调用 AVDT_StartReq(handle=0) 得到 ERR_BAD_STATE (3)。
+// 用一个活的 streaming SCB 重试，但仅在 L2HC 软件会话激活时：
+// AAC/LDAC 和其它 codec 保持原有的启动行为。
+using StartReq = unsigned int (*)(uint8_t*, uint8_t);
+using ScbByHdl = void* (*)(uint16_t);
+unsigned int route_start_req(uint8_t* handles, uint8_t count) {
+    auto original = reinterpret_cast<StartReq>(start_req_backup);
+    unsigned int result = original(handles, count);
+    if (result == 0 || !scb_by_hdl_backup ||
+        !__atomic_load_n(&l2hc_encoder_active, __ATOMIC_RELAXED)) {
+        return result;
+    }
+    if (logs_left(&start_fix_logs)) {
+        info("start_req_fail", static_cast<int>(result),
+             handles && count ? static_cast<int>(handles[0]) : -1);
+    }
+    auto scb = reinterpret_cast<ScbByHdl>(scb_by_hdl_backup);
+    for (unsigned int h = 1; h <= 96; ++h) {
+        void* p = scb(static_cast<uint16_t>(h));
+        if (!p) continue;
+        uint8_t state = *reinterpret_cast<const uint8_t*>(
+            static_cast<const uint8_t*>(p) + 0x1fe);
+        if (state == 0) continue;
+        uint8_t retry = static_cast<uint8_t>(h);
+        unsigned int again = original(&retry, 1);
+        if (logs_left(&start_fix_logs)) info("start_retry", static_cast<int>(h), static_cast<int>(again));
+        if (again == 0) {
+            // bta_av_do_start() 把 &p_scb->field_8e4 当作「handles」传给
+            // AVDT_StartReq()，而 bta_av_data_path() 对每次 AVDT_WriteReqOpt()
+            // 都读同一个字段（ldrb w0,[x27,#0x8e4]）。新注册路径把它留在 0，
+            // 所以 START 必须重试，之后每次 WRITE 都用 handle=0 -> BAD_STATE(3)，
+            // 把 TX 队列填满。把可用的句柄写回去能同时修复这两处。
+            //
+            if (handles && count) {
+                handles[0] = retry;
+                if (logs_left(&start_fix_logs))
+                    info("handle_writeback", static_cast<int>(retry), static_cast<int>(count));
+            }
+            return again;
+        }
+    }
     return result;
 }
 bool route_header(const uint8_t* codec, BtHdr* packet, uint16_t frames) {
@@ -205,13 +293,45 @@ void install_session_restart(uintptr_t base) {
     void* setup_target = nullptr;
     void* start_target = nullptr;
     void* end_target = nullptr;
-    SymbolQuery queries[] = {
-        {"_ZN9bluetooth5audio4a2dp11setup_codecERKNS1_24ahal_codec_configurationE", &setup_target},
-        {"_ZN9bluetooth5audio4a2dp13start_sessionEv", &start_target},
-        {"_ZN9bluetooth5audio4a2dp11end_sessionEv", &end_target},
+    // 现代小米/QTI ROM 跑 AIDL A2DP 音频传输，其会话位于
+    // bluetooth::audio::aidl::a2dp —— *不是*通用的
+    // bluetooth::audio::a2dp 层。只 hook 通用三件套会让重启 hook
+    // 装上却永不触发（现场日志没有 `session_restart`），而重配的
+    // 「Ignore calling startSession」路径会把 A2DP 端口拆掉。
+    // 优先用 AIDL 三件套，回退到通用三件套，让旧传输仍能工作。
+    // 两者签名相同
+    // （setup_codec(const ahal_codec_configuration&)、start/end_session()）。
+    struct Trio {
+        const char* setup;
+        const char* start;
+        const char* end;
+        int id;
     };
-    constexpr size_t kCount = sizeof(queries) / sizeof(queries[0]);
-    if (resolve_symbols(kImage, base, queries, kCount) != kCount) {
+    const Trio trios[] = {
+        {"_ZN9bluetooth5audio4aidl4a2dp11setup_codecERKNS0_4a2dp24ahal_codec_configurationE",
+         "_ZN9bluetooth5audio4aidl4a2dp13start_sessionEv",
+         "_ZN9bluetooth5audio4aidl4a2dp11end_sessionEv", 2},
+        {"_ZN9bluetooth5audio4a2dp11setup_codecERKNS1_24ahal_codec_configurationE",
+         "_ZN9bluetooth5audio4a2dp13start_sessionEv",
+         "_ZN9bluetooth5audio4a2dp11end_sessionEv", 1},
+    };
+    bool resolved = false;
+    int layer = 0;
+    for (const Trio& trio : trios) {
+        void* s = nullptr;
+        void* st = nullptr;
+        void* e = nullptr;
+        SymbolQuery qs[] = {{trio.setup, &s}, {trio.start, &st}, {trio.end, &e}};
+        if (resolve_symbols(kImage, base, qs, 3) == 3) {
+            setup_target = s;
+            start_target = st;
+            end_target = e;
+            layer = trio.id;
+            resolved = true;
+            break;
+        }
+    }
+    if (!resolved) {
         info("session_restart_unavailable", 0, 0);
         return;
     }
@@ -220,14 +340,228 @@ void install_session_restart(uintptr_t base) {
                             reinterpret_cast<void*>(&observe_end_session),
                             reinterpret_cast<void*>(&observe_setup_codec)};
     void** backups[] = {&start_session_backup, &end_session_backup, &setup_codec_backup};
-    for (size_t i = 0; i < kCount; ++i) {
+    constexpr size_t count = 3;
+    for (size_t i = 0; i < count; ++i) {
         if (hook(targets[i], replacements[i], backups[i]) != 0 || !*backups[i]) {
             for (size_t j = 0; j < i; ++j) unhook(targets[j]);
             info("session_restart_hook_failed", static_cast<int>(i), 0);
             return;
         }
     }
-    info("session_restart_installed", 3, 0);
+    info("session_restart_installed", 3, layer);
+}
+
+// provider::codec_info(index, CodecId*, uint8_t* caps, btav_a2dp_codec_config_t* cfg)
+// 是栈向 codec 槽位询问其线上身份的方式。CodecInjector 通过 A2dpCodecConfig 基类
+// 而不是 provider-backed 的 Ext 类注册 codec，所以标准 Ext 构造函数不会为
+// 我们的槽位填这三个答案。legacy port 的 h_codec_info() 证明：
+// cfg 留空会让 setup_codec() 看到 sample_rate/bits/channel = NONE 而
+// 拒绝打开软件会话；栈后面复用于 SET_CONFIGURATION 的 caps 块必须带
+// 一个*有效的已选配置*（rate 0x14 / bitrate 0x0F70），而不是 capability 占位符。
+//
+//
+bool route_codec_info(int32_t index, void* codec_id, uint8_t* caps, void* cfg,
+                      void* backup) {
+    const auto original = reinterpret_cast<CodecInfo>(backup);
+    const bool stock = original ? original(index, codec_id, caps, cfg) : false;
+    const CodecPlugin* plugin = codec_for_index(index);
+    if (!plugin) return stock;
+
+    if (codec_id) {
+        const uint64_t id = plugin->codec_id;
+        memcpy(codec_id, &id, sizeof(id));
+    }
+    // capability 缓冲区在调用方栈上，共 45 字节。init_capability
+    // 写入完整的 [0C][00][12字节CIE] 块，其余清零。
+    if (caps) {
+        memset(caps, 0, kCodecInfoSize);
+        plugin->init_capability(caps);
+    }
+    if (cfg) {
+        // btav_a2dp_codec_config_t：+8 / +12 / +16 处是 4 字节枚举。
+        // 0x08 = 96 kHz、0x02 = 24 bit、0x02 = stereo（L2HC / SSC 是 24-bit）。
+        uint8_t* c = static_cast<uint8_t*>(cfg);
+        const uint32_t rate = 0x08, bits = 0x02, channels = 0x02;
+        memcpy(c + 8, &rate, sizeof(rate));
+        memcpy(c + 12, &bits, sizeof(bits));
+        memcpy(c + 16, &channels, sizeof(channels));
+    }
+    if (logs_left(&vendor_logs)) {
+        info("codec_info_route", index, (caps ? 1 : 0) | (cfg ? 2 : 0) | (codec_id ? 4 : 0));
+    }
+    return true;
+}
+bool route_codec_info_hidl(int32_t index, void* codec_id, uint8_t* caps, void* cfg) {
+    return route_codec_info(index, codec_id, caps, cfg, codec_info_hidl_backup);
+}
+bool route_codec_info_aidl(int32_t index, void* codec_id, uint8_t* caps, void* cfg) {
+    return route_codec_info(index, codec_id, caps, cfg, codec_info_aidl_backup);
+}
+
+// A2dpCodecConfigExt::setCodecConfig() 协商出已选配置并写入 `result`；
+// 那个缓冲区就是 bta_av 作为 SET_CONFIGURATION 的 Media Codec IE 发送的内容。
+// 通用 Ext 实现不认识通过基类注册的 vendor codec，所以会把我们的 CIE 留空
+// （一个没有 vendor 块的 8 字节 MEDIA_CODEC），对方在约 32 帧后 ABORT。
+// 我们的 SEP capability 没问题 —— 这是*另一个*缓冲区。对于我们某个 codec 的
+// 对方块，先跑原协商（保持栈状态），再用从那个对方构造的真实已选配置覆盖 result。
+//
+//
+bool route_set_codec_config(void* self, const uint8_t* peer, bool is_cap, uint8_t* result) {
+    const auto original = reinterpret_cast<SetCodecConfig>(set_codec_config_backup);
+    const bool accepted = original ? original(self, peer, is_cap, result) : false;
+    const CodecPlugin* plugin = peer ? codec_for_info(peer) : nullptr;
+    if (!plugin || !plugin->make_config || !result) return accepted;
+    // make_config 正好写 12 字节（vendor codec 信息元素）。
+    // 把这 12 字节清零，45 字节区域的其余部分不动。
+    uint8_t config[12] = {0};
+    if (!plugin->make_config(self, peer, config)) return accepted;
+    memcpy(result, config, sizeof(config));
+    if (logs_left(&vendor_logs)) {
+        info("set_config_result", static_cast<int>(is_cap), plugin->index);
+        info("set_config_bytes", config[7], config[8]);
+    }
+    return true;
+}
+
+// 这版 ROM 上 Ext 类是存在的，尽管我们的 codec 通过基类注册：
+// bta_av 仍然为每个 provider-backed 槽位经 A2dpCodecConfigExt::setCodecConfig
+// 路由 SET_CONFIGURATION 协商。仅在符号解析成功时安装。
+//
+void install_set_config(uintptr_t base) {
+    static const char kSymbol[] =
+        "_ZN18A2dpCodecConfigExt14setCodecConfigEPKhbPh";
+    void* target = nullptr;
+    SymbolQuery query[] = {{kSymbol, &target}};
+    resolve_symbols(kImage, base, query, 1);
+    if (!target) {
+        info("set_config_symbol_missing", 0, 0);
+        return;
+    }
+    if (hook(target, reinterpret_cast<void*>(&route_set_codec_config),
+             &set_codec_config_backup) == 0 &&
+        set_codec_config_backup) {
+        info("set_config_installed", 1, 0);
+    } else {
+        info("set_config_hook_failed", 0, 0);
+    }
+}
+
+// 两个 provider 层在这版 ROM 上都存在；能解析到哪个就 hook 哪个。
+// 每个都有自己的蹦床，保证一次调用总能到达匹配的原函数。
+void install_codec_info(uintptr_t base) {
+    struct Layer {
+        const char* symbol;
+        CodecInfo replacement;
+        void** backup;
+        int id;
+    };
+    const Layer layers[] = {
+        {"_ZN9bluetooth5audio4aidl4a2dp8provider10codec_infoE23btav_a2dp_codec_index_tPNS_4a2dp7CodecIdEPhP24btav_a2dp_codec_config_t",
+         &route_codec_info_aidl, &codec_info_aidl_backup, 2},
+        {"_ZN9bluetooth5audio4a2dp8provider10codec_infoE23btav_a2dp_codec_index_tPNS_4a2dp7CodecIdEPhP24btav_a2dp_codec_config_t",
+         &route_codec_info_hidl, &codec_info_hidl_backup, 1},
+    };
+    int installed = 0;
+    for (const Layer& layer : layers) {
+        void* target = nullptr;
+        SymbolQuery query[] = {{layer.symbol, &target}};
+        if (resolve_symbols(kImage, base, query, 1) != 1 || !target) continue;
+        if (hook(target, reinterpret_cast<void*>(layer.replacement), layer.backup) == 0 &&
+            *layer.backup) {
+            ++installed;
+            info("codec_info_layer", layer.id, 0);
+        } else {
+            if (*layer.backup) unhook(target);
+        }
+    }
+    info("codec_info_installed", installed, 0);
+}
+
+// btif_a2dp_source_setup_codec() 用的软件编码器闸门。可选：
+// 符号不存在时 codec 仍能协商，但不会打开软件 TX 会话，音频策略管理器会拒绝 A2DP 设备。
+//
+void install_generic_encoder(uintptr_t base) {
+    void* target = nullptr;
+    SymbolQuery query[] = {
+        {"_Z24A2DP_GetEncoderInterfacePKh", &target},
+    };
+    if (resolve_symbols(kImage, base, query, 1) != 1) {
+        info("generic_encoder_unavailable", 0, 0);
+        return;
+    }
+    if (hook(target, reinterpret_cast<void*>(&route_generic_encoder),
+             &generic_encoder_backup) != 0 ||
+        !generic_encoder_backup) {
+        if (generic_encoder_backup) unhook(target);
+        info("generic_encoder_hook_failed", 0, 0);
+        return;
+    }
+    info("generic_encoder_installed", 1, 0);
+}
+
+// 用按 mangled name 解析的符号修复 AVDTP START 句柄，
+// 不涉及任何硬编码地址或版本相关偏移。
+void install_start_req(uintptr_t base) {
+    void* target = nullptr;
+    void* scb = nullptr;
+    SymbolQuery queries[] = {
+        {"_Z13AVDT_StartReqPhh", &target},
+        {"_Z15avdt_scb_by_hdlh", &scb},
+    };
+    if (resolve_symbols(kImage, base, queries, 2) != 2) {
+        info("start_req_unavailable", 0, 0);
+        return;
+    }
+    scb_by_hdl_backup = scb;
+    if (hook(target, reinterpret_cast<void*>(&route_start_req), &start_req_backup) != 0 ||
+        !start_req_backup) {
+        if (start_req_backup) unhook(target);
+        info("start_req_hook_failed", 0, 0);
+        return;
+    }
+    info("start_req_installed", 1, 0);
+}
+
+// 对框架唯一的发包入口做观察式探测。它不改变行为：
+// 原样转发调用，只记录句柄和返回码。这样能区分
+// 「bta_av_data_path 根本没到发包点（ROM 队列空）」与
+// 「到了但 AVDT 拒绝句柄」。
+//
+// 签名：bt_status_t AVDT_WriteReqOpt(uint8_t handle, BT_HDR* p_buf,
+//                                    uint32_t ts, uint8_t num, uint8_t opt)
+// 返回：0 = OK，3 = BAD_STATE（无效句柄 / SCB）。
+using WriteReqOpt = unsigned int (*)(uint8_t, void*, uint32_t, uint8_t, uint8_t);
+unsigned int route_write_req(uint8_t handle, void* packet, uint32_t timestamp,
+                             uint8_t num, uint8_t opt) {
+    auto original = reinterpret_cast<WriteReqOpt>(write_req_backup);
+    unsigned int result = original(handle, packet, timestamp, num, opt);
+    if (result == 0) __atomic_fetch_add(&write_req_ok, 1UL, __ATOMIC_RELAXED);
+    else __atomic_fetch_add(&write_req_bad, 1UL, __ATOMIC_RELAXED);
+    unsigned long total = __atomic_fetch_add(&write_req_calls, 1UL, __ATOMIC_RELAXED) + 1;
+    // 记录最初几次调用、任何失败，以及每 200 包一次的定期快照
+    // （足以看出发包点到底有没有被到达）。
+    if (logs_left(&write_req_logs) || result != 0 || total % 200 == 0) {
+        info("write_req", static_cast<int>(handle), static_cast<int>(result));
+    }
+    return result;
+}
+
+void install_write_req(uintptr_t base) {
+    void* target = nullptr;
+    SymbolQuery queries[] = {
+        {"_Z16AVDT_WriteReqOpthP6BT_HDRjhh", &target},
+    };
+    if (resolve_symbols(kImage, base, queries, 1) != 1) {
+        info("write_req_unavailable", 0, 0);
+        return;
+    }
+    if (hook(target, reinterpret_cast<void*>(&route_write_req), &write_req_backup) != 0 ||
+        !write_req_backup) {
+        if (write_req_backup) unhook(target);
+        info("write_req_hook_failed", 0, 0);
+        return;
+    }
+    info("write_req_installed", 1, 0);
 }
 
 // Keeps the codecs whose encoder could be loaded.
@@ -329,7 +663,12 @@ void install() {
         }
     }
     info("installed", 9, static_cast<int>(codec_count()));
+    install_set_config(image.base);
+    install_codec_info(image.base);
     install_session_restart(image.base);
+    install_generic_encoder(image.base);
+    install_start_req(image.base);
+    install_write_req(image.base);
 }
 void library_loaded(const char* name, void*) {
     if (!name) return;
@@ -341,6 +680,14 @@ void library_loaded(const char* name, void*) {
 void info(const char* event, int a, int b) {
     __android_log_print(ANDROID_LOG_WARN, "CodecInjector", "stage=module event=%s pid=%d a=%d b=%d",
                         event, getpid(), a, b);
+}
+
+int add_hook(void* target, void* replacement, void** backup) {
+    return hook ? hook(target, replacement, backup) : -1;
+}
+
+int remove_hook(void* target) {
+    return unhook ? unhook(target) : -1;
 }
 
 DolbyHalStage& spatial() { return stage; }

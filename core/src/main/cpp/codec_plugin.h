@@ -29,6 +29,13 @@ struct CodecPlugin {
     const EncoderInterface* (*encoder)();
     bool (*build_header)(const uint8_t* codec_info, BtHdr* packet, uint16_t frames);
     bool (*packet_timestamp)(const uint8_t* codec_info, const uint8_t* data, uint32_t* timestamp);
+    // 可选：用本 codec 从对方 capability 解析出的已选配置，
+    // 改写 A2dpCodecConfigExt::setCodecConfig 的 result 缓冲区。
+    // 通用 Ext 实现把 vendor codec 的配置留空，所以需要在
+    // SET_CONFIGURATION 里放真实 CIE 的 codec 在此提供它。nullptr = 透传。
+    // `codec` 是活的 A2dpCodecConfig 对象（可能为空）；codec 可以从中读取
+    // 框架状态，例如用户请求的采样率。
+    bool (*make_config)(const void* codec, const uint8_t* peer, uint8_t* result);
 };
 
 constexpr size_t kMaxCodecs = 8;

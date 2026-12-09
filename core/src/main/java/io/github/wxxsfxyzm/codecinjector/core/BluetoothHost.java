@@ -87,7 +87,11 @@ public final class BluetoothHost {
 
     /** Selects the selectable codec with this stack index for the active device. */
     public void selectCodec(int index) throws ReflectiveOperationException {
-        BluetoothDevice device = activeDevice();
+        selectCodec(activeDevice(), index);
+    }
+
+    /** 为指定设备选中具有该栈索引的 selectable codec。 */
+    public void selectCodec(BluetoothDevice device, int index) throws ReflectiveOperationException {
         BluetoothCodecStatus status = codecStatus(device);
         BluetoothCodecConfig selected = null;
         for (BluetoothCodecConfig candidate : status.getCodecsSelectableCapabilities()) {
