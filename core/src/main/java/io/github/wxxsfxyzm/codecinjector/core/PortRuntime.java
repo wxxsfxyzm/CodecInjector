@@ -100,7 +100,7 @@ public final class PortRuntime {
                     else Log.e(TAG, "stage=control context_unavailable");
                     return;
                 }
-                BluetoothHost host = new BluetoothHost(module, context, handler, loader);
+                BluetoothHost host = new BluetoothHost(module, context, handler, loader, codecs);
                 registerDebugControls(host);
                 try {
                     NativeBridge.watchSystemSpatializer(context, handler);

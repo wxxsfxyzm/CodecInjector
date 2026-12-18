@@ -169,6 +169,7 @@ const port::CodecPlugin kPlugin{
     get_encoder,
     build_header,
     packet_timestamp,
+    nullptr,  // make_config: standard codec, no rewrite needed
 };
 }  // namespace
 

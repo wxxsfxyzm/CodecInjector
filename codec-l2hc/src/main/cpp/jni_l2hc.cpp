@@ -1,0 +1,81 @@
+// 作者：LostMyMind
+#include <jni.h>
+
+#include "l2c_echo_hook.h"
+#include "l2hc_codec_state.h"
+#include "l2hc_interface.h"
+#include "port_api.h"
+
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT void JNICALL
+Java_io_github_wxxsfxyzm_codecinjector_l2hc_L2hcNative_nativeSetQualityMode(JNIEnv*, jclass,
+                                                                            jint mode) {
+    l2hc::set_quality_mode(static_cast<uint32_t>(mode));
+    port::info("l2hc_quality_mode", mode, 0);
+}
+
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT void JNICALL
+Java_io_github_wxxsfxyzm_codecinjector_l2hc_L2hcNative_nativeSetEchoEnabled(JNIEnv*, jclass,
+                                                                            jboolean enabled) {
+    l2hc::echo::set_enabled(enabled == JNI_TRUE);
+    port::info("l2hc_echo_enabled", enabled == JNI_TRUE, 0);
+}
+
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT void JNICALL
+Java_io_github_wxxsfxyzm_codecinjector_l2hc_L2hcNative_nativeSetRateHz(JNIEnv*, jclass,
+                                                                       jint hz) {
+    const uint32_t rate = hz > 0 ? static_cast<uint32_t>(hz) : 0;
+    l2hc::set_rate_preference(rate);
+    // 读回 native 归一化后的偏好（非法 Hz 已被 set_rate_preference 归 0），
+    // 让 codec_info 路由的 cfg 与 CIE/encoder 用同一个值，杜绝分裂。
+    // 0（未设置）时用 48k 兜底，与 make_config_for_rate 的兜底一致。
+    const uint32_t normalized = l2hc::preferred_rate();
+    port::note_preferred_rate(normalized ? normalized : 48000);
+    port::info("l2hc_rate_hz_pref", static_cast<int>(normalized), 0);
+}
+
+// 最近一次协商读到的栈显式速率请求（kUser+8 原值）：
+// 0=无请求、2=显式48k、8=显式96k、10=48|96 掩码。
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jint JNICALL
+Java_io_github_wxxsfxyzm_codecinjector_l2hc_L2hcNative_nativeLastRateRequest(JNIEnv*, jclass) {
+    return static_cast<jint>(l2hc::last_rate_request_value());
+}
+
+// 协商出的码率阶梯（kbps，从高到低）。开发者选项用它显示每个档位的真实值。
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jintArray JNICALL
+Java_io_github_wxxsfxyzm_codecinjector_l2hc_L2hcNative_nativeBitrateLadder(JNIEnv* env, jclass) {
+    uint16_t kbps[8] = {0};
+    const size_t n = l2hc::bitrate_ladder_snapshot(kbps, 8);
+    jintArray out = env->NewIntArray(static_cast<jsize>(n));
+    if (!out) return nullptr;
+    jint values[8];
+    for (size_t i = 0; i < n; ++i) values[i] = static_cast<jint>(kbps[i]);
+    env->SetIntArrayRegion(out, 0, static_cast<jsize>(n), values);
+    return out;
+}
+
+// 开发者选项的显示档位表：扁平数组 [role0, kbps0, role1, kbps1, ...]。
+// role 见 l2hc_interface.h 的 DisplayRole；kbps 是该档真实码率。
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jintArray JNICALL
+Java_io_github_wxxsfxyzm_codecinjector_l2hc_L2hcNative_nativeDisplayEntries(JNIEnv* env, jclass) {
+    uint32_t pairs[16];
+    const size_t n = l2hc::display_entries_snapshot(pairs, 16);
+    jintArray out = env->NewIntArray(static_cast<jsize>(n * 2));
+    if (!out) return nullptr;
+    env->SetIntArrayRegion(out, 0, static_cast<jsize>(n * 2),
+                           reinterpret_cast<const jint*>(pairs));
+    return out;
+}
+
+// 当前自适应实际码率（kbps），0 表示还没有起流。
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jint JNICALL
+Java_io_github_wxxsfxyzm_codecinjector_l2hc_L2hcNative_nativeActiveBitrateKbps(JNIEnv*, jclass) {
+    return static_cast<jint>(l2hc::active_bitrate_kbps());
+}
+
+// 距最近一帧输出的毫秒数（0xffffffff=从未出帧）。采样率切换后用来判断
+// reconfig 是否让音频恢复；数值持续很小即可跳过物理重连。
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jint JNICALL
+Java_io_github_wxxsfxyzm_codecinjector_l2hc_L2hcNative_nativeMsSinceLastFrame(JNIEnv*, jclass) {
+    const uint32_t ms = l2hc::ms_since_last_frame();
+    return static_cast<jint>(ms > 0x7fffffffu ? 0x7fffffff : ms);
+}
