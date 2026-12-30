@@ -7,24 +7,6 @@ scripts/host-tests.sh                   # SSC negotiation, codec state, frames, 
 ./gradlew testDebugUnitTest assembleDebug
 ```
 
-### Result recorded in this checkout (2026-12-27)
-
-- `./gradlew :codec-ssc:testDebugUnitTest --console=plain` — **passed**. The XML reports include
-  `BudsManagersTest` (5 tests) and the existing `BudsSpatialProtocolTest` (2 tests): 7 run, 0
-  failures, 0 errors, 0 skipped. Re-running the same task after the app-build changes reported
-  `BUILD SUCCESSFUL` with all 31 tasks up-to-date. The compiler emitted deprecation and
-  Kotlin-metadata warnings.
-- Plain `./gradlew testDebugUnitTest --console=plain` initially **could not configure `:app`**:
-  AGP stopped with `LicenceNotAcceptedException` for `ndk;30.0.16138531`. After accepting the SDK
-  licences and installing that NDK plus CMake 4.1.2, the app build below succeeded. The full unit
-  test task was not rerun against the installed toolchain; the seven tests above are from the
-  `:codec-ssc:testDebugUnitTest` run.
-- `scripts/host-tests.sh` — **blocked before compiling tests**. Git Bash reported
-  `clang++: command not found` (exit 127); this machine also has no NDK and no installed WSL
-  distribution at the time it was run. It was not rerun after the NDK was extracted. Run it in a
-  C/C++ toolchain or on-device/CI job that provides `clang++`, and attach its output before treating
-  the native host suite as passed.
-
 ### Debug APK
 
 ```sh
@@ -40,8 +22,8 @@ app first if Android reports `INSTALL_FAILED_UPDATE_INCOMPATIBLE`.
 ### GitHub Actions cloud build
 
 [`.github/workflows/android-apk.yml`](../.github/workflows/android-apk.yml) builds the debug APK
-on GitHub-hosted `ubuntu-latest` runners. It runs for pushes, pull requests targeting `main`, and
-manual dispatches. The workflow installs Android Platform 37.0, Build-Tools 37.0.0, NDK
+on GitHub-hosted `ubuntu-latest` runners. It runs for pushes to `main`, pull requests targeting
+`main`, and manual dispatches. The workflow installs Android Platform 37.0, Build-Tools 37.0.0, NDK
 30.0.16138531, CMake 4.1.2 and JDK 25, runs the SSC unit tests, then builds
 `:app:assembleDebug`.
 

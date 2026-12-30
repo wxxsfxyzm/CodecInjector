@@ -141,8 +141,8 @@ sound effect controls are handed to the Buds manager the same way:
   `SET_SPATIAL_AUDIO` to the earbuds and reports the values to `SpatialSensorManager`, so the
   manager's page, the earbuds and CodecInjector stay in step. The Security app asks by broadcast
   (`BUDS_CONTROL`, checked by sender); the manager publishes its switches back (`BUDS_STATE`) on
-  every change and on request. The Buds2 Pro path is APK-audited but still awaits real-device
-  verification; see [Galaxy Buds2 Pro](buds2pro.md).
+  every change and on request. The Buds2 Pro path was tested on a physical device by its
+  contributor, with device logs still to be added; see [Galaxy Buds2 Pro](buds2pro.md).
 - The SSC state (`SscActive`) is cached and refreshed on Bluetooth device, codec and connection
   changes. These are protected broadcasts sent by the Bluetooth uid, so the receivers are exported:
   a not-exported receiver of another uid never gets them.

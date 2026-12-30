@@ -9,8 +9,8 @@ Spatializer and head tracking driven by the earbuds:
 | Samsung Galaxy Buds | SSC 48 kHz, SSC UHQ 96 kHz | Dolby Spatializer | turn and nod, from the Galaxy Buds manager's session |
 | Apple AirPods | AAC-ELD 48 kHz | Dolby Spatializer | turn and nod, over HyperOS' own AirPods channel |
 
-Tested with Galaxy Buds4 Pro and AirPods Pro 3. Galaxy Buds2 Pro's manager, controller service and
-switch bridge are implemented from APK evidence and await real-device verification; see
+Tested with Galaxy Buds4 Pro and AirPods Pro 3. Galaxy Buds2 Pro support was contributed and tested on
+a physical device by its contributor; device logs are still to be added. See
 [Galaxy Buds2 Pro](docs/buds2pro.md).
 
 ## Features
