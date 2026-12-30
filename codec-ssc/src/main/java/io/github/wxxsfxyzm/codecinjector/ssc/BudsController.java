@@ -27,12 +27,14 @@ import org.json.JSONObject;
  * 360 audio and head tracking switches are set through the manager's own controller service,
  * which Samsung's quick panel and widgets use.
  * <p>
- * BudsControllerService (exported, but only to Samsung's signature) takes a client Messenger
- * (what 1000) and JSON requests (what 2000, Bundle "string"). Its "set_device" request with
- * {"360_audio", "head_tracking"} updates the manager's device state, sends SET_SPATIAL_AUDIO to the
- * earbuds and reports the values to SpatialSensorManager, where BudsSettingsBridge applies them, so
- * the manager's own page, the earbuds and this module stay in step. Being the manager itself, this
- * hook may bind it; the Security app asks by broadcast, checked by sender.
+ * The manager's controller service (exported, but only to Samsung's signature) takes a client
+ * Messenger (what 1000) and JSON requests (what 2000, Bundle "string"). Older managers call it
+ * BudsControllerService; Zenith (Galaxy Buds2 Pro) calls it BudsControllerMessengerService and uses
+ * the same protocol. Its "set_device" request with {"360_audio", "head_tracking"} updates the
+ * manager's device state, sends SET_SPATIAL_AUDIO to the earbuds and reports the values to
+ * SpatialSensorManager, where BudsSettingsBridge applies them, so the manager's own page, the
+ * earbuds and this module stay in step. Being the manager itself, this hook may bind it; the
+ * Security app asks by broadcast, checked by sender.
  * <p>
  * The manager also publishes its switches to the Security app on every change and on request.
  */
@@ -42,7 +44,6 @@ final class BudsController {
     static final String ACTION_STATE = "io.github.wxxsfxyzm.codecinjector.action.BUDS_STATE";
     static final String EXTRA_SPATIAL = "spatial";
     static final String EXTRA_HEAD_TRACKING = "head_tracking";
-    private static final String SERVICE_SUFFIX = ".BudsControllerService";
     private static final int MSG_REGISTER = 1000;
     private static final int MSG_REQUEST = 2000;
 
@@ -113,7 +114,7 @@ final class BudsController {
         flush();
     }
 
-    /** Binds the manager's own BudsControllerService and registers as its client. */
+    /** Binds the manager's own controller service and registers as its client. */
     private static synchronized void connect(Context context) {
         if (service != null || binding) return;
         String name = serviceName(context);
@@ -189,9 +190,9 @@ final class BudsController {
             PackageInfo info = context.getPackageManager().getPackageInfo(context.getPackageName(),
                     PackageManager.PackageInfoFlags.of(PackageManager.GET_SERVICES));
             if (info.services == null) return null;
-            for (ServiceInfo service : info.services) {
-                if (service.name.endsWith(SERVICE_SUFFIX)) return service.name;
-            }
+            List<String> names = new ArrayList<>();
+            for (ServiceInfo service : info.services) names.add(service.name);
+            return BudsManagers.selectControllerService(names);
         } catch (PackageManager.NameNotFoundException ignored) {
             // own package
         }

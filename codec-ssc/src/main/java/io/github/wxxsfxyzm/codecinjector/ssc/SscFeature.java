@@ -31,15 +31,13 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class SscFeature implements CodecFeature {
     /**
      * Galaxy Buds manager apps: the unified manager (Galaxy Buds4 / Buds4 Pro) and the per-model
-     * "hearable" managers (Galaxy Buds3 Pro). They share the SPP protocol; their settings code
-     * differs (see BudsSettingsBridge).
+     * "hearable" managers (Galaxy Buds3 Pro and Galaxy Buds2 Pro). They share the SPP protocol;
+     * their settings code differs (see BudsSettingsBridge).
      */
-    static final java.util.List<String> BUDS_MANAGERS = java.util.List.of(
-            "com.samsung.accessory.budsunitemgr",
-            "com.samsung.accessory.paranmgr");
+    static final java.util.List<String> BUDS_MANAGERS = BudsManagers.PACKAGES;
 
     static boolean isBudsManager(String packageName) {
-        return packageName != null && BUDS_MANAGERS.contains(packageName);
+        return BudsManagers.isManagerPackage(packageName);
     }
     static final CodecInfo CODEC = new CodecInfo(18, 0x00000001030075ffL, "SSC");
     private static final String TAG = "CodecInjector";
@@ -58,7 +56,7 @@ public final class SscFeature implements CodecFeature {
 
     @Override public void onProcess(XposedInterface xposed, String processName) {
         for (String manager : BUDS_MANAGERS) {
-            if (processName.equals(manager) || processName.startsWith(manager + ":")) {
+            if (BudsManagers.ownsProcess(manager, processName)) {
                 BudsPoseTap.install(xposed);
                 return;
             }

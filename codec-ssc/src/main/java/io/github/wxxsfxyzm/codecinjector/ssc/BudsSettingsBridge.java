@@ -29,11 +29,12 @@ import org.luckypray.dexkit.result.UsingFieldData;
  *   <li>The unified manager (budsunitemgr: Galaxy Buds4 / Buds4 Pro): its SpatialSensorManager
  *       reports the switches through setSpatialValue / setSpatialHeadTrackingValue, which are
  *       hooked; Samsung's sensor object is not created.</li>
- *   <li>The per-model "hearable" managers (paranmgr: Galaxy Buds3 Pro): the settings page turns
- *       the switches into a SET_SPATIAL_AUDIO frame [360 audio, head tracking] to the buds, read by
- *       the SPP tap, and the manager broadcasts the buds' state (ACTION_SPATIAL_AUDIO_SETTING_UPDATED)
- *       when it is reported. Only the UI's support check is forced; Samsung's sensor library keeps
- *       its own (floating feature) check and stays off, so it never competes with the tap.</li>
+ *   <li>The per-model "hearable" managers (paranmgr: Galaxy Buds3 Pro; zenithmgr: Galaxy Buds2 Pro):
+ *       the settings page turns the switches into a SET_SPATIAL_AUDIO frame [360 audio, head
+ *       tracking] to the buds, read by the SPP tap, and the manager broadcasts the buds' state
+ *       (ACTION_SPATIAL_AUDIO_SETTING_UPDATED) when it is reported. Only the UI's support check is
+ *       forced; Samsung's sensor library keeps its own (floating feature) check and stays off, so it
+ *       never competes with the tap.</li>
  * </ul>
  */
 final class BudsSettingsBridge {
@@ -167,7 +168,12 @@ final class BudsSettingsBridge {
                 .intercept(chain -> true);
         registerSettingUpdates();
         BudsLog.w("stage=buds_settings event=installed manager=hearable support=" + describe(support));
-        if (supported == null || enabled == null || set == null) return;
+        if (supported == null || enabled == null || set == null) {
+            // Zenith (Buds2 Pro) has instance UHQ getters and no matched setter in the audited APK.
+            // Keep spatial/tracking working and leave UHQ unmanaged rather than guessing a hook.
+            BudsLog.w("stage=buds_settings event=uhq_unavailable manager=hearable");
+            return;
+        }
         xposed.hook(supported).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                 .intercept(chain -> {
                     syncUhq(BudsPoseTap.device());

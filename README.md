@@ -9,7 +9,9 @@ Spatializer and head tracking driven by the earbuds:
 | Samsung Galaxy Buds | SSC 48 kHz, SSC UHQ 96 kHz | Dolby Spatializer | turn and nod, from the Galaxy Buds manager's session |
 | Apple AirPods | AAC-ELD 48 kHz | Dolby Spatializer | turn and nod, over HyperOS' own AirPods channel |
 
-Tested with Galaxy Buds4 Pro and AirPods Pro 3.
+Tested with Galaxy Buds4 Pro and AirPods Pro 3. Galaxy Buds2 Pro's manager, controller service and
+switch bridge are implemented from APK evidence and await real-device verification; see
+[Galaxy Buds2 Pro](docs/buds2pro.md).
 
 ## Features
 
@@ -26,8 +28,10 @@ Tested with Galaxy Buds4 Pro and AirPods Pro 3.
   [Coding loss benchmark](docs/ssc-benchmark.md): at 291–584 kbps every 1/3 octave from 25 Hz to
   48 kHz stays within 0.3 dB of the input, loudness unchanged; 152 kbps (the lowest adaptive step)
   is band-limited to 16 kHz by the format.
-- **Galaxy Buds manager integration.** Its 360 audio, head tracking and UHQ ("advanced sound
-  quality") switches drive this implementation; UHQ is stored per device.
+- **Galaxy Buds manager integration.** The manager's 360 audio and head tracking switches drive this
+  implementation. On managers whose UHQ hooks match, the UHQ ("advanced sound quality") switch is
+  stored per device too. Galaxy Buds2 Pro currently leaves UHQ unmanaged and keeps the conservative
+  SSC 48 kHz fallback.
 
 ### Apple AAC-ELD (AirPods)
 
@@ -107,6 +111,7 @@ Enable the module in LSPosed with the scope:
 | `com.android.settings` | codec list, quality setting, device label, AirPods page |
 | `com.samsung.accessory.budsunitemgr` | Galaxy Buds4 / Buds4 Pro manager: head tracking and switches |
 | `com.samsung.accessory.paranmgr` | Galaxy Buds3 Pro manager: head tracking and switches (not yet verified with the earbuds) |
+| `com.samsung.accessory.zenithmgr` | Galaxy Buds2 Pro manager: head tracking, 360 audio and the controller bridge (APK-audited, tested on a physical device; UHQ is not hooked) |
 | `com.xiaomi.bluetooth` | AirPods head tracking |
 | `system` (System Framework) | the earbuds' spatial audio setting drives HyperOS' sound effect; the Settings sound effects entry may open the Buds manager's page |
 | `com.miui.securitycenter` | the video toolbox floating window: Dolby hidden, the Buds' 360 audio and head tracking in Sound enhancement |
@@ -117,14 +122,13 @@ tick it by hand.
 
 ## Keep Galaxy Wearable and the Galaxy Buds manager running
 
-Galaxy Buds head tracking, the 360 audio switch and the UHQ switch run inside the Galaxy Buds manager
-(`com.samsung.accessory.budsunitemgr`), which needs Galaxy Wearable to stay alive. One UI keeps these
-apps alive in the background; HyperOS does not, and kills them soon after they leave the foreground.
-When the manager is killed, head tracking stops until it starts again. SSC audio itself, Dolby
-spatial audio and the UHQ setting already applied keep working, since they run in the Bluetooth
-process.
+Galaxy Buds settings and head tracking run inside the model-specific Galaxy Buds manager
+(`budsunitemgr`, `paranmgr` or `zenithmgr`), which needs Galaxy Wearable to stay alive. One UI keeps
+these apps alive in the background; HyperOS does not, and kills them soon after they leave the
+foreground. When the manager is killed, head tracking stops until it starts again. SSC audio itself
+and the spatial/UHQ settings already applied keep working, since they run in the Bluetooth process.
 
-So, for **both Galaxy Wearable and Galaxy Buds**:
+So, for **both Galaxy Wearable and the applicable Galaxy Buds manager**:
 
 1. Settings → Apps → Manage apps → the app → turn **Autostart** on.
 2. In the same page → Battery saver → **No restrictions**.

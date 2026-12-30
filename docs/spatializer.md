@@ -133,13 +133,16 @@ sound effect controls are handed to the Buds manager the same way:
   - The remaining effect switches are blocked (`SecurityEffectGuard`):
     `AudioEffectCenter.isEffectAvailable` reports every effect unavailable and `setEffectActive`
     is ignored, in that app's processes only. The guard re-checks the state before each switch.
-- **Buds manager** (`BudsController`). The manager's own controller service
-  (`BudsControllerService`, which Samsung's quick panel uses; exported to Samsung's signature only)
-  is bound from inside the manager. Its `set_device` request with `{"360_audio", "head_tracking"}`
-  updates the manager's device state, sends `SET_SPATIAL_AUDIO` to the earbuds and reports the
-  values to `SpatialSensorManager`, so the manager's page, the earbuds and CodecInjector stay in
-  step. The Security app asks by broadcast (`BUDS_CONTROL`, checked by sender); the manager
-  publishes its switches back (`BUDS_STATE`) on every change and on request.
+- **Buds manager** (`BudsController`). The manager's own controller service (Samsung's quick panel
+  uses it; exported to Samsung's signature only) is bound from inside the manager. Older managers
+  name it `BudsControllerService`; Galaxy Buds2 Pro Manager (`com.samsung.accessory.zenithmgr`)
+  names it `BudsControllerMessengerService`, using the same `set_device` request with
+  `{"360_audio", "head_tracking"}`. It updates the manager's device state, sends
+  `SET_SPATIAL_AUDIO` to the earbuds and reports the values to `SpatialSensorManager`, so the
+  manager's page, the earbuds and CodecInjector stay in step. The Security app asks by broadcast
+  (`BUDS_CONTROL`, checked by sender); the manager publishes its switches back (`BUDS_STATE`) on
+  every change and on request. The Buds2 Pro path is APK-audited but still awaits real-device
+  verification; see [Galaxy Buds2 Pro](buds2pro.md).
 - The SSC state (`SscActive`) is cached and refreshed on Bluetooth device, codec and connection
   changes. These are protected broadcasts sent by the Bluetooth uid, so the receivers are exported:
   a not-exported receiver of another uid never gets them.

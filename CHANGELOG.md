@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **Galaxy Buds2 Pro manager support (APK-audited, tested on a physical device).** The module now
+  declares and routes `com.samsung.accessory.zenithmgr`, selects its
+  `BudsControllerMessengerService` with the existing Messenger JSON protocol, and reuses the
+  hearable 360 audio, head tracking and SPP pose paths. The audited manager has no matching UHQ
+  setter, so UHQ is left unmanaged and SSC stays at its conservative 48 kHz fallback. See
+  [docs/buds2pro.md](docs/buds2pro.md) for APK evidence and the device regression checklist.
+- **GitHub Actions debug APK builds.** Pushes, pull requests and manual dispatches can compile,
+  test, verify and upload the installable `CodecInjector-debug.apk` with its SHA-256 file as a
+  workflow artifact, without a local Android SDK or NDK.
+
 ## 1.0.7 (2026-12-15)
 
 - **Head tracking recenters adaptively** (Galaxy Buds and AirPods), after Apple's "bleed to zero"

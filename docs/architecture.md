@@ -94,7 +94,18 @@ process. It opens it as stereo float at the session rate, with 864 frames.
 - **Verified rates:** 48 kHz and 96 kHz (frequency response matches at the same absolute
   frequencies, and content above 24 kHz is kept).
 
-## Galaxy Buds manager (`com.samsung.accessory.budsunitemgr`)
+## Galaxy Buds managers
+
+`BudsManagers` is the single ordered catalog of manager packages:
+
+- **Unified manager:** `com.samsung.accessory.budsunitemgr` (Galaxy Buds4 / Buds4 Pro).
+- **Per-model hearable managers:** `com.samsung.accessory.paranmgr` (Galaxy Buds3 Pro) and
+  `com.samsung.accessory.zenithmgr` (Galaxy Buds2 Pro). Both use the shared hearable SPP path. The
+  Buds2 Pro package and controller were verified in the 8.0.25081451 APK; see
+  [Galaxy Buds2 Pro](buds2pro.md) for the evidence and physical-device testing notes.
+
+The SPP tap and pose pipeline below are shared by all three managers; no per-manager native or
+obfuscated-name offsets are added.
 
 - **`BudsPoseTap`**
   - It hooks `BluetoothDevice.create*RfcommSocketToServiceRecord` for the Buds SPP UUID
@@ -126,7 +137,19 @@ process. It opens it as stereo float at the session rate, with 864 frames.
   | `SpatialSensorManager.isSupported` | returns true |
   | creation of Samsung's sensor object | skipped (its lifecycle throws on non-Samsung phones) |
   | spatial / head-tracking values | broadcast `BUDS_SPATIAL`, and attach/detach the pose stream |
-  | `semIsCodecSupported` / `semIsCodecEnabled` / `semSetCodecEnabled(dev, on, 8)` reflection helpers | UHQ supported, the per-device preference, and broadcasting `BUDS_UHQ` with the address |
+  | unified manager's `semIsCodecSupported` / `semIsCodecEnabled` / `semSetCodecEnabled(dev, on, 8)` reflection helpers | UHQ supported, the per-device preference, and broadcasting `BUDS_UHQ` with the address |
+
+  The hearable branch also looks for those three UHQ helpers, requiring the old static signatures.
+  The audited Zenith APK has instance UHQ getters (`I()` / `J()`) and no matching setter symbol.
+  Neither the DexKit rules nor the SPP frames are changed for it: the support check installs
+  spatial audio and head tracking, logs `event=uhq_unavailable manager=hearable`, and returns before
+  installing any UHQ hook. Its SSC path therefore stays at the safe 48 kHz preference.
+- **`BudsController`:** selects the first service whose name ends in `.BudsControllerService`; if
+  none exists, it falls back to `.BudsControllerMessengerService`. Legacy managers keep priority
+  even if they add the messenger service later. Both speak Messenger `what=1000/2000` with
+  `set_device` JSON extras `360_audio` and `head_tracking`; the audited Zenith handler accepts the
+  same fields and forwards them to its spatial state. This is the bridge used by the Security app's
+  Sound enhancement panel.
 
 ## Settings (`com.android.settings`)
 
