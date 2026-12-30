@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.util.Log;
 import io.github.libxposed.api.XposedInterface;
+import io.github.wxxsfxyzm.codecinjector.core.UiText;
 import java.io.File;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -147,11 +148,10 @@ final class AirPodsSettingsBridge {
 
         Class<?> dropDownClass = Class.forName("miuix.preference.DropDownPreference", false, loader);
         Object dropDown = dropDownClass.getConstructor(Context.class).newInstance(context);
-        boolean chinese = Locale.getDefault().getLanguage().equals("zh");
         CharSequence title = system != null
                 ? (CharSequence) preference.getMethod("getTitle").invoke(system)
-                : chinese ? "空间音频" : "Spatial audio";
-        CharSequence[] entries = chinese
+                : UiText.pick("空间音频", "Spatial audio");
+        CharSequence[] entries = UiText.chinese()
                 ? new CharSequence[] {"关闭", "固定", "头部跟踪"}
                 : new CharSequence[] {"Off", "Fixed", "Head tracking"};
         preference.getMethod("setKey", String.class).invoke(dropDown, KEY_SPATIAL);

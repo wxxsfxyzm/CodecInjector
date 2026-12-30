@@ -10,6 +10,7 @@ import android.content.res.Resources;
 import android.os.Handler;
 import android.util.Log;
 import io.github.libxposed.api.XposedInterface;
+import io.github.wxxsfxyzm.codecinjector.core.UiText;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import org.luckypray.dexkit.DexKitBridge;
@@ -40,7 +41,6 @@ final class SecurityBudsPanel {
     private static final String TAG = "CodecInjectorSecurity";
     private static final String KEY_IMMERSIVE = "immersive_sound_switch";
     private static final String KEY_HEAD_TRACKING = "head_tracking";
-    private static final String SPATIAL_TITLE = "360 音频";
 
     private static Method keyMethod;
     private static volatile Boolean spatial;
@@ -335,8 +335,6 @@ final class SecurityBudsPanel {
         sendToManagers(context, intent);
     }
 
-    private static final String SPATIAL_SUMMARY = "由 Galaxy Buds 管理器控制的 360 音频";
-
     /** The bound item's views (fields of the panel's view holder): switch enabled, labels. */
     private static void present(Object holder, String key) {
         Context context = ActivityThread.currentApplication();
@@ -387,8 +385,12 @@ final class SecurityBudsPanel {
             android.widget.TextView text = (android.widget.TextView) view;
             CharSequence current = text.getText();
             if (current == null) return;
-            if (titles.contains(current.toString())) text.setText(SPATIAL_TITLE);
-            else if (summaries.contains(current.toString())) text.setText(SPATIAL_SUMMARY);
+            if (titles.contains(current.toString())) {
+                text.setText(UiText.pick("360 音频", "360 audio"));
+            } else if (summaries.contains(current.toString())) {
+                text.setText(UiText.pick("由 Galaxy Buds 管理器控制的 360 音频",
+                        "360 audio, controlled by the Galaxy Buds manager"));
+            }
         }
     }
 

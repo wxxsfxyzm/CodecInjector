@@ -18,6 +18,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 import io.github.libxposed.api.XposedInterface;
+import io.github.wxxsfxyzm.codecinjector.core.UiText;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 
@@ -47,7 +48,6 @@ final class SoundEffectEntry {
     private static final String[] KEYS = {"headset_settings", "headset_settings_sound"};
     private static final String FRAGMENT = "com.android.settings.MiuiSoundSettings";
     private static final String PAGE_SUFFIX = ".SoundEffectActivity";
-    private static final String SUMMARY = "正在使用 Galaxy Buds 音效";
 
     /** Bound entries and their own summaries (restored when SSC is not active). */
     private static final java.util.Map<Object, CharSequence> entries = new java.util.WeakHashMap<>();
@@ -130,9 +130,10 @@ final class SoundEffectEntry {
                 Log.w(TAG, "stage=effect_entry event=state buds_effects=" + now);
             }
             active = now;
+            String summary = UiText.pick("正在使用 Galaxy Buds 音效", "Using Galaxy Buds sound effects");
             for (java.util.Map.Entry<Object, CharSequence> entry : entries.entrySet()) {
                 entry.getKey().getClass().getMethod("setSummary", CharSequence.class)
-                        .invoke(entry.getKey(), now ? SUMMARY : entry.getValue());
+                        .invoke(entry.getKey(), now ? summary : entry.getValue());
             }
         } catch (Throwable error) {
             Log.e(TAG, "stage=effect_entry event=refresh_failed error=" + error);

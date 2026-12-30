@@ -8,6 +8,8 @@
   hearable 360 audio, head tracking and SPP pose paths. The audited manager has no matching UHQ
   setter, so UHQ is left unmanaged and SSC stays at its conservative 48 kHz fallback. See
   [docs/buds2pro.md](docs/buds2pro.md) for APK evidence and the device regression checklist.
+- **English interface texts.** The SSC playback quality setting, the Sound page entry and the Security
+  app's 360 audio switch are shown in English unless the system language is Chinese.
 - **GitHub Actions debug APK builds.** Pushes to `main`, pull requests and manual dispatches compile,
   test, verify and upload the installable `CodecInjector-debug.apk` with its SHA-256 file as a
   workflow artifact, without a local Android SDK or NDK.

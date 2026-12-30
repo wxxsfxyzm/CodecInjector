@@ -11,6 +11,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 import io.github.libxposed.api.XposedInterface;
+import io.github.wxxsfxyzm.codecinjector.core.UiText;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 
@@ -113,7 +114,8 @@ final class SettingsQualityBridge {
         Object created = dropdown.getConstructor(Context.class).newInstance(context);
         Class<?> c = created.getClass();
         c.getMethod("setKey", String.class).invoke(created, KEY);
-        c.getMethod("setTitle", CharSequence.class).invoke(created, "蓝牙音频 SSC 编解码器：播放质量");
+        c.getMethod("setTitle", CharSequence.class).invoke(created, UiText.pick(
+                "蓝牙音频 SSC 编解码器：播放质量", "Bluetooth Audio SSC Codec: Playback Quality"));
         c.getMethod("setPersistent", boolean.class).invoke(created, false);
         c.getMethod("setEntryValues", CharSequence[].class)
                 .invoke(created, (Object) new CharSequence[] {"0", "1", "2", "3"});
@@ -175,6 +177,13 @@ final class SettingsQualityBridge {
     }
 
     private static CharSequence[] entries() {
+        if (!UiText.chinese()) {
+            // Worded like the LDAC playback quality entries of the English Settings.
+            return new CharSequence[] {"Best Effort (Adaptive Bit Rate)",
+                    "Optimized for Audio Quality (" + (uhq ? 584 : 192) + "kbps)",
+                    "Balanced Audio And Connection Quality (" + (uhq ? 291 : 128) + "kbps)",
+                    "Optimized for Connection Quality (" + (uhq ? 152 : 88) + "kbps)"};
+        }
         return uhq
                 ? new CharSequence[] {"尽可能提供更佳音质（自适应比特率）", "偏重音频质量（584kbps）",
                         "兼顾音频和连接质量（291kbps）", "偏重连接质量（152kbps）"}
@@ -192,7 +201,8 @@ final class SettingsQualityBridge {
             c.getMethod("setEnabled", boolean.class).invoke(target, ssc);
             c.getMethod("setValue", String.class).invoke(target, Integer.toString(mode));
             c.getMethod("setSummary", CharSequence.class)
-                    .invoke(target, ssc ? entries[mode] : "仅在使用 SSC 时可用");
+                    .invoke(target, ssc ? entries[mode]
+                            : UiText.pick("仅在使用 SSC 时可用", "Available only while SSC is in use"));
         } catch (ReflectiveOperationException error) {
             Log.e(TAG, "stage=settings_quality event=refresh_failed error=" + error);
         }
